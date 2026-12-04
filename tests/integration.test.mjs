@@ -35,11 +35,11 @@ test('CLI bootstrap, stdin and file ingestion, search and exact read', t => {
 });
 
 test('stdio MCP and CLI share the archive and recover every line of a large log', async t => {
+  const client = new Client({ name: 'archive-integration-test', version: '1' });
+  t.after(() => client.close());
   const { run } = workspace(t);
   const server = run(['init']).mcpServers['contactsheet'];
-  const client = new Client({ name: 'archive-integration-test', version: '1' });
   await client.connect(new StdioClientTransport(server));
-  t.after(() => client.close());
   assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(),
     ['context_coding', 'context_decision_list', 'context_decision_read', 'context_decision_save', 'context_decision_search',
       'context_index', 'context_read', 'context_search']);
@@ -74,13 +74,15 @@ test('stdio MCP and CLI share the archive and recover every line of a large log'
 });
 
 test('MCP clients search current decisions across revisions and archive upgrades', async t => {
+  const clients = [];
+  t.after(() => Promise.all(clients.map(client => client.close())));
   const { run, db } = workspace(t);
   const firstEvidence = run(['index'], 'Build exceeded the initial deadline.\n');
   const laterEvidence = run(['index'], 'The slow shard now completes within 90 seconds.\n');
   const server = run(['init']).mcpServers.contactsheet;
   async function connect(name) {
     const client = new Client({ name, version: '1' });
-    t.after(() => client.close());
+    clients.push(client);
     await client.connect(new StdioClientTransport(server));
     return client;
   }
@@ -158,11 +160,11 @@ test('MCP clients search current decisions across revisions and archive upgrades
 });
 
 test('coding settings persist across CLI and MCP and invalid changes are atomic', async t => {
+  const client = new Client({ name: 'coding-test', version: '1' });
+  t.after(() => client.close());
   const { run } = workspace(t);
   assert.equal(run(['coding', 'off']).instructions, '');
-  const client = new Client({ name: 'coding-test', version: '1' });
   await client.connect(new StdioClientTransport(run(['init']).mcpServers.contactsheet));
-  t.after(() => client.close());
   assert.match(client.getInstructions(), /mode: off/);
   assert.match(client.getInstructions(), /asks about a past project decision.*first call context_decision_search/);
   assert.match(client.getInstructions(), /Use context_read with the evidence archive ID and line.*Quote the supporting archive line verbatim/);

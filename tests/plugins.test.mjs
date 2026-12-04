@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -48,9 +48,7 @@ test('packaged Pi tools index, search and read from the same workspace', async (
   }
 });
 
-test('packaged VS Code hook and MCP server share an archive across restarts', {
-  skip: process.platform === 'win32',
-}, async t => {
+test('packaged VS Code hook and MCP server share an archive across restarts', async t => {
   const files = unzipSync(await readFile(join(out, 'contactsheet.vsix')));
   const base = 'extension/plugin/';
   const config = name => JSON.parse(strFromU8(files[base + name]));
@@ -74,19 +72,24 @@ test('packaged VS Code hook and MCP server share an archive across restarts', {
     ].join('\n')),
   ]);
   const env = {
-    ...process.env, PATH: dirname(process.execPath) + ':' + process.env.PATH,
+    ...process.env, PATH: dirname(process.execPath) + delimiter + process.env.PATH,
     PLUGIN_ROOT: plugin, COPILOT_PLUGIN_DATA: data, CONTACTSHEET_PASSTHROUGH_BYTES: '8192',
   };
-  const rewritten = spawnSync('bash', ['-c', hook.bash], {
+  const windows = process.platform === 'win32';
+  const shell = windows ? 'powershell.exe' : 'bash';
+  const shellArgs = command => windows
+    ? ['-NoProfile', '-NonInteractive', '-Command', command + '; exit $LASTEXITCODE']
+    : ['-c', command];
+  const rewritten = spawnSync(shell, shellArgs(windows ? hook.powershell : hook.bash), {
     cwd: workspace, env, encoding: 'utf8',
     input: JSON.stringify({
-      toolName: 'bash', toolArgs: JSON.stringify({ command: 'npm run build' }),
+      toolName: windows ? 'powershell' : 'bash', toolArgs: JSON.stringify({ command: 'npm run build' }),
       sessionId: 'vscode-test',
     }),
   });
   assert.equal(rewritten.status, 0, rewritten.stderr);
   const { modifiedArgs } = JSON.parse(rewritten.stdout);
-  const captured = spawnSync('bash', ['-c', modifiedArgs.command], { cwd: workspace, env, encoding: 'utf8' });
+  const captured = spawnSync(shell, shellArgs(modifiedArgs.command), { cwd: workspace, env, encoding: 'utf8' });
   assert.equal(captured.status, 1, captured.stderr || captured.stdout);
   const { id } = JSON.parse(captured.stdout);
   assert.match(id, /^ctx_/);
@@ -108,6 +111,28 @@ test('packaged VS Code hook and MCP server share an archive across restarts', {
       await client.close();
     }
   }
+});
+
+test('Windows installer forwards marketplaces and local extension installs through CMD shims', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'contactsheet %PATH% & spaces '));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await copyFile(join(out, 'install.mjs'), join(dir, 'install.mjs'));
+  const root = await realpath(dir);
+  async function run(host) {
+    await writeFile(join(root, host + '.cmd'), '@echo off\r\nnode -e "console.log(JSON.stringify(process.argv.slice(1)))" -- %*\r\n');
+    const result = spawnSync(process.execPath, [join(root, 'install.mjs'), host], {
+      cwd: out, encoding: 'utf8', env: { ...process.env, PATH: root + delimiter + process.env.PATH },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  }
+  assert.deepEqual(await run('zcode'), [
+    ['plugins', 'marketplace', 'add', join(root, 'marketplace')],
+    ['plugins', 'install', 'contactsheet@contactsheet'],
+  ]);
+  assert.deepEqual(await run('gemini'), [['extensions', 'install', join(root, 'gemini')]]);
 });
 
 test('IntelliJ installer writes a project registration and protects existing settings', async () => {

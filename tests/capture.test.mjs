@@ -19,8 +19,11 @@ function fixture(t) {
 }
 const event = { hook_event_name: 'PreToolUse', tool_name: 'Bash', session_id: "session's trial" };
 const geminiEvent = { ...event, hook_event_name: 'BeforeTool', tool_name: 'run_shell_command' };
-for (const agent of ['claude', 'codex', 'gemini']) {
+const qwenEvent = { ...event, tool_name: 'run_shell_command' };
+for (const agent of ['claude', 'codex', 'gemini', 'qwen']) {
   test(agent + ' pre-execution capture, failing exit status and MCP recall', async t => {
+    const client = new Client({ name: 'capture-test', version: '1' });
+    t.after(() => client.close());
     const { cwd, run } = fixture(t);
     const lines = Array.from({ length: 3600 }, (_, i) => 'processing item ' + i + ' for the checkout test suite\r\n');
     lines[500] = 'warehouse diagnostic tag amber-914\r\n';
@@ -34,18 +37,29 @@ for (const agent of ['claude', 'codex', 'gemini']) {
       'process.exitCode = 23;',
     ].join('\n'));
     const config = JSON.parse(run(['hook-config', agent]));
-    const host = agent === 'gemini' ? geminiEvent : event;
+    const host = agent === 'gemini' ? geminiEvent : agent === 'qwen' ? qwenEvent : event;
     const hook = config.hooks[host.hook_event_name][0];
     assert.ok(new RegExp(hook.matcher).test(host.tool_name));
     const input = { command: 'npm run build --silent', description: 'Build checkout', ...(agent === 'gemini' ? { dir_path: '.', is_background: false } : { timeout: 30000 }) };
-    const reply = JSON.parse(execFileSync('/bin/sh', ['-c', hook.hooks[0].command], {
+    const windows = process.platform === 'win32';
+    const powershell = windows && (agent === 'codex' || agent === 'gemini');
+    const executable = powershell ? 'powershell.exe' : windows && agent === 'qwen' ? 'cmd.exe'
+      : windows ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '/bin/bash';
+    const shellArgs = command => {
+      if (powershell) return ['-NoProfile', '-NonInteractive', '-Command', command + '; exit $LASTEXITCODE'];
+      if (windows && agent === 'qwen') return ['/d', '/s', '/c', '"' + command + '"'];
+      return ['-c', command];
+    };
+    const windowsVerbatimArguments = windows && agent === 'qwen';
+    const reply = JSON.parse(execFileSync(executable, shellArgs(hook.hooks[0].command), {
+      windowsVerbatimArguments,
       cwd, input: JSON.stringify({ ...host, tool_input: input }),
     })).hookSpecificOutput;
     assert.equal(reply.permissionDecision, agent === 'codex' ? 'allow' : undefined);
     assert.equal(reply.hookEventName, host.hook_event_name);
     const rewritten = agent === 'gemini' ? reply.tool_input : reply.updatedInput;
     assert.deepEqual({ ...rewritten, command: input.command }, input);
-    const shell = spawnSync('/bin/bash', ['-c', rewritten.command], { cwd, encoding: 'utf8' });
+    const shell = spawnSync(executable, shellArgs(rewritten.command), { windowsVerbatimArguments, cwd, encoding: 'utf8' });
     assert.equal(shell.status, 23, shell.stderr);
     assert.equal(readFileSync(join(cwd, 'calls'), 'utf8'), '1');
     assert.equal(shell.stderr, '');
@@ -55,9 +69,7 @@ for (const agent of ['claude', 'codex', 'gemini']) {
     assert.match(receipt.preview, /ERROR missing warehouse inventory/);
     assert.equal(receipt.bytes, Buffer.byteLength(log));
     const configMcp = (agent === 'gemini' ? config : JSON.parse(run(['init']))).mcpServers.contactsheet;
-    const client = new Client({ name: 'capture-test', version: '1' });
     await client.connect(new StdioClientTransport(configMcp));
-    t.after(() => client.close());
     let responseBytes = Buffer.byteLength(shell.stdout);
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: { ...args, id: receipt.id } });
@@ -89,6 +101,24 @@ test('short results pass through byte-for-byte without creating an archive', t =
     assert.deepEqual(run(['capture'], bytes), bytes);
   }
   assert.deepEqual(readdirSync(cwd), []);
+});
+
+test('capture --run rejects shell syntax before launching a build', t => {
+  const { cwd, db } = fixture(t);
+  const result = spawnSync(process.execPath, [cli, 'capture', '--db', db, '--run', 'npm test & echo unexpected'], { cwd });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr.toString(), /simple foreground build or test command/);
+  assert.deepEqual(readdirSync(cwd), []);
+});
+
+test('capture --run preserves the child exit code and both output streams', t => {
+  const { cwd, db } = fixture(t);
+  writeFileSync(join(cwd, 'build.cjs'), "process.stdout.write('build output'); process.stderr.write('diagnostic'); process.exitCode = 23;");
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { build: 'node build.cjs' } }));
+  const result = spawnSync(process.execPath, [cli, 'capture', '--db', db, '--run', 'npm run build --silent'], { cwd });
+  assert.equal(result.status, 23, result.stderr.toString());
+  assert.equal(result.stdout.toString(), 'build outputdiagnostic');
+  assert.equal(result.stderr.length, 0);
 });
 
 test('capture archives text immediately above the default threshold', t => {

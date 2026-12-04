@@ -15,12 +15,12 @@ function passthroughLimit() {
 
 // Spool first. A producer can exceed the index limits or emit invalid UTF-8.
 // Keep its exact bytes available even if indexing fails after the command ran.
-export async function capture(db: string, source: string, session: string, open: () => SqliteArchive) {
+export async function capture(db: string, source: string, session: string, open: () => SqliteArchive, input: NodeJS.ReadableStream = process.stdin) {
   const parent = dirname(db);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(join(parent, 'capture-'));
   const raw = join(dir, 'output');
-  await pipeline(process.stdin, createWriteStream(raw, { flags: 'wx', mode: 0o600 }));
+  await pipeline(input, createWriteStream(raw, { flags: 'wx', mode: 0o600 }));
   try {
     const { size } = await stat(raw);
     if (size > maxBytes) throw new Error('Output exceeds the 8 MiB search index limit');

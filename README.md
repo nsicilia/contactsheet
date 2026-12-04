@@ -16,6 +16,8 @@ node install.mjs gemini
 
 Restart the host, approve the plugin or hooks if prompted, and look for `context_search` in its tools.
 
+On Windows, open PowerShell in the extracted folder and run the same installer command. For IntelliJ IDEA, use `node install.mjs intellij "C:\Projects\My Project"`. If you use Pi on Windows, install [Git for Windows](https://gitforwindows.org/) or configure Pi to use your existing Bash. If you use ZCode Desktop without the CLI, choose **Add plugin marketplace**, select the extracted `marketplace` folder, and install ContactSheet from **Personal**. [ZCode marketplace setup](https://zcode.z.ai/en/docs/plugin)
+
 <details>
 <summary><strong>Install commands for all 11 hosts</strong></summary>
 
@@ -39,7 +41,7 @@ Restart the host, approve the plugin or hooks if prompted, and look for `context
 
 **VS Code with Copilot.** Start a Copilot session. The capture hook and search server share `archive.sqlite` in Copilot's persistent ContactSheet plugin-data directory. The archive is shared across workspaces for that installation. To check capture, run a supported build or test through Copilot that produces more than 8 KiB of output. Use the returned archive ID with `context_search` and `context_read` to recover an original line.
 
-**Updates.** Extract the new ZIP over the same folder to refresh linked packages. Rerun the installer for hosts that copy packages. If you move the folder, update any registrations that reference its old path.
+**Updates.** Extract the new ZIP over the same folder to refresh linked packages. Rerun the installer for hosts that copy packages, including Gemini CLI and Qwen Code on Windows. If you move the folder, update any registrations that reference its old path.
 
 </details>
 
@@ -53,6 +55,8 @@ Try a two-line log from the extracted folder:
 printf 'PASS cache\nERROR checkout timed out\n' | node pi/contactsheet.mjs index --source checkout
 node pi/contactsheet.mjs search 'checkout timed out'
 ```
+
+In PowerShell, use `"PASS cache", "ERROR checkout timed out" | node pi/contactsheet.mjs index --source checkout` followed by the same search command.
 
 The search returns the archive ID and line number. In a connected agent using the same archive, ask:
 
@@ -128,7 +132,14 @@ flowchart TD
     D -. "Indexing limit or failure" .-> H["Return private raw file path"]
 ```
 
-Automatic capture returns up to 8,192 bytes verbatim. To keep more output inline, set `CONTACTSHEET_PASSTHROUGH_BYTES` in the process that launches the agent (maximum 8 MiB). Explicit `index` commands still archive small logs. The hook preserves the command’s exit status. Simple foreground commands such as `pnpm run build`, `npm test`, `pytest` and `cargo build` are eligible on Bash or Zsh on macOS and Linux. For pipelines, compound commands or manual capture, pipe the output into ContactSheet:
+Automatic capture returns up to 8,192 bytes verbatim. To keep more output inline, set `CONTACTSHEET_PASSTHROUGH_BYTES` in the process that launches the agent (maximum 8 MiB). Explicit `index` commands still archive small logs. Simple foreground commands such as `pnpm run build`, `npm test`, `pytest` and `cargo build` are eligible on Windows, macOS and Linux. On Windows, ContactSheet runs the build through CMD to combine stdout and stderr before PowerShell or Git Bash can reformat it. The capture command returns the build’s exit code. For manual capture from a Windows project folder, use:
+
+```powershell
+node "C:\path\to\contactsheet\pi\contactsheet.mjs" capture --run "npm test"
+$LASTEXITCODE
+```
+
+For pipelines and compound commands on macOS or Linux, pipe the output into ContactSheet:
 
 ```sh
 set -o pipefail
@@ -228,6 +239,8 @@ From the project you want to use with the agent, set `cli` to the absolute path 
 ```sh
 cli="$PWD/apps/cli/dist/index.js"
 ```
+
+In PowerShell, set `$cli = "C:\path\to\contactsheet\pi\contactsheet.mjs"` to the bundled CLI. Run `node $cli hook-config <host>` and `node $cli init` from the target project, then merge the printed settings as described below.
 
 **Claude Code.** Launch one session with the hook and the archive tools:
 

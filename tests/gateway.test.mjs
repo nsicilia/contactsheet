@@ -14,7 +14,15 @@ const content = (role, part) => ({ role, parts: [part] });
 
 test('Gemini gateway budgets a conversation, streams a tool call and preserves its result', { timeout: 20000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'contactsheet-gateway-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null && child.pid) {
+      const stopped = once(child, 'exit');
+      child.kill();
+      await stopped;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
   const counts = [], generations = [];
   const firstChunk = 'data: ' + JSON.stringify({ candidates: [{ content: content('model', { functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'abc' }) }] }) + '\n\n';
   const lastChunk = 'data: {"usageMetadata":{"promptTokenCount":200,"cachedContentTokenCount":40}}\n\n';
@@ -43,9 +51,8 @@ test('Gemini gateway budgets a conversation, streams a tool call and preserves i
   await once(upstream, 'listening');
   t.after(() => { upstream.closeAllConnections(); upstream.close(); });
   const db = join(dir, 'archive.sqlite');
-  const child = spawn(process.execPath, [cli, 'gateway', '--db', db, '--budget', '400', '--port', '0',
+  child = spawn(process.execPath, [cli, 'gateway', '--db', db, '--budget', '400', '--port', '0',
     '--upstream', 'http://127.0.0.1:' + upstream.address().port], { stdio: ['ignore','ignore','pipe'] });
-  t.after(() => child.kill());
   const [ready] = await Promise.race([once(child.stderr, 'data'), once(child, 'exit').then(() => { throw new Error('Gateway exited'); })]);
   const url = String(ready).match(/http:\/\/127\.0\.0\.1:\d+/)[0] + '/v1beta/models/gemini-test:';
   const rpc = (method, body, key = 'fixture') => fetch(url + method, { method: 'POST', headers: { 'x-goog-api-key': key }, body: JSON.stringify(body) });

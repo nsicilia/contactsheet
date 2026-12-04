@@ -9,7 +9,12 @@ permissions:
   contents: write
 
 jobs:
+  test-windows:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows.yml
   release:
+    needs: test-windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

@@ -52,13 +52,24 @@ function stdio(base) {
   return { mcpServers: { contactsheet: { type: 'stdio', command: 'node', args: [base + '/contactsheet.mjs', 'serve'] } } };
 }
 
-function copilotHooks(bash) {
-  return { version: 1, hooks: { preToolUse: [{ type: 'command', bash }] } };
+function environmentHook(agent, root, data) {
+  const pluginRoot = agent === 'copilot' ? 'process.env.PLUGIN_ROOT||process.env.COPILOT_PLUGIN_ROOT' : 'process.env.' + root;
+  const setup = `const path=require('node:path');const cli=path.join(${pluginRoot},'contactsheet.mjs');process.argv.push(cli,'hook','${agent}');`;
+  const db = data ? `process.argv.push('--db',path.join(process.env.${data}||process.env.PLUGIN_DATA,'archive.sqlite'));` : '';
+  return `node -e "${setup}${db}import(require('node:url').pathToFileURL(cli).href)"`;
+}
+
+function copilotHooks(bash, data) {
+  const powershell = environmentHook('copilot', 'PLUGIN_ROOT', data);
+  return { version: 1, hooks: { preToolUse: [{ type: 'command', bash, powershell }] } };
 }
 
 function pre(event, tool, base, agent) {
   const command = 'node "' + base + '/contactsheet.mjs" hook ' + agent;
-  return { hooks: { [event]: [{ matcher: '^' + tool + '$', hooks: [{ type: 'command', command }] }] } };
+  const hook = { type: 'command', command };
+  if (agent === 'codex') hook.commandWindows = environmentHook(agent, 'PLUGIN_ROOT');
+  if (agent === 'zcode') hook.command = environmentHook(agent, 'CLAUDE_PLUGIN_ROOT');
+  return { hooks: { [event]: [{ matcher: '^' + tool + '$', hooks: [hook] }] } };
 }
 
 async function vsix(dir) {
@@ -82,6 +93,7 @@ async function vsix(dir) {
   files['extension/plugin/mcp.json'] = strToU8(json({ $schema: schema + 'mcp.schema.json', ...mcp }));
   files['extension/plugin/com.github.copilot/hooks/hooks.json'] = strToU8(json(copilotHooks(
     'node "$PLUGIN_ROOT/contactsheet.mjs" hook copilot --db "${COPILOT_PLUGIN_DATA:?ContactSheet requires plugin data}/archive.sqlite"',
+    'COPILOT_PLUGIN_DATA',
   )));
   await put(join(out, 'contactsheet.vsix'), zipSync(files, { level: 6 }));
 }

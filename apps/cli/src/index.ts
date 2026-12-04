@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 import { closeSync, mkdirSync, openSync, createReadStream } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, TextDecoder } from 'node:util';
 import { ContextEngine, maxBytes } from '@ctx/core';
 import { SqliteArchive } from '@ctx/storage';
 import { capture } from './capture.js';
-import { agentName, hookConfig, mcpConfig, route } from './hooks.js';
+import { agentName, buildCommand, commandLine, hookConfig, mcpConfig, route } from './hooks.js';
 
 const usage = `contactsheet init
 contactsheet setup [project-directory]    (configure Codex and Claude Code for one archive)
 contactsheet index [file] [--source label] [--session label]    (defaults to stdin)
+contactsheet capture [--run "build command"] [--source label] [--session label]
 contactsheet search <query> [--id archive-id] [--limit n]
 contactsheet read <archive-id> [--line n] [--count n] [--offset n]
 contactsheet coding [lite|full|ultra|off|review|audit|debt|gain|help]
@@ -51,7 +54,7 @@ async function main() {
   }
   const flags: Record<string, string[]> = {
     gateway: ['provider', 'budget', 'port', 'upstream'], board: ['from'], statusline: [], coding: [], compare: [], init: [], setup: [], serve: [], 'hook-config': [], hook: [],
-    capture: ['source', 'session'], index: ['source', 'session'],
+    capture: ['source', 'session', 'run'], index: ['source', 'session'],
     search: ['id', 'limit'], read: ['line', 'count', 'offset'],
   };
   if (!Object.hasOwn(flags, command)) throw new Error(usage);
@@ -76,7 +79,25 @@ async function main() {
     return;
   }
   if (command === 'capture') {
-    await capture(path, values.source ?? 'shell', values.session ?? '', () => openArchive(path));
+    const run = values.run;
+    const save = (input?: NodeJS.ReadableStream) =>
+      capture(path, values.source ?? run ?? 'shell', values.session ?? '', () => openArchive(path), input);
+    if (run === undefined) {
+      await save();
+      return;
+    }
+    if (!buildCommand(run)) throw new Error('Expected a simple foreground build or test command for capture --run');
+    // Merge both descriptors in the child shell so the archive receives the original bytes in order.
+    const child = process.platform === 'win32'
+      ? spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe'), ['/d', '/v:off', '/s', '/c', run + ' 2>&1'],
+        { windowsVerbatimArguments: true, stdio: ['inherit', 'pipe', 'inherit'] })
+      : spawn('/bin/sh', ['-c', 'exec ' + run + ' 2>&1'], { stdio: ['inherit', 'pipe', 'inherit'] });
+    try {
+      const [[status]] = await Promise.all([once(child, 'close'), save(child.stdout)]);
+      process.exitCode = status ?? 1;
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
     return;
   }
   if (command === 'compare') {
@@ -106,8 +127,7 @@ async function main() {
       case 'board': {
         const arg = positionals[0];
         if (arg === 'config') {
-          const shellQuote = (part: string) => "'" + part.replaceAll("'", "'\\''") + "'";
-          output = { statusLine: { type: 'command', command: [process.execPath, cli, 'statusline', '--db', path].map(shellQuote).join(' ') } };
+          output = { statusLine: { type: 'command', command: commandLine([cli, 'statusline', '--db', path]) } };
         } else if (arg === 'import' && values.from) {
           const { importSessions } = await import('./board.js');
           output = await importSessions(resolve(values.from), archive);

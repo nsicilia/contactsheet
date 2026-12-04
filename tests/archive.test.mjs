@@ -9,11 +9,15 @@ import { SqliteArchive } from '../packages/storage/dist/index.js';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ctx-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const connections = [];
+  t.after(() => {
+    for (const db of connections) db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const path = join(dir, 'archive.sqlite');
   const archive = new SqliteArchive(path);
-  t.after(() => archive.close());
-  return { path, engine: new ContextEngine(archive) };
+  connections.push(archive);
+  return { path, engine: new ContextEngine(archive), connections };
 }
 
 test('compression is deterministic, bounded, ordered and keeps short input verbatim', () => {
@@ -29,12 +33,12 @@ test('compression is deterministic, bounded, ordered and keeps short input verba
 });
 
 test('stable receipts survive reopen; provenance can share the same indexed bytes', t => {
-  const { path, engine } = fixture(t);
+  const { path, engine, connections } = fixture(t);
   const text = '\uFEFFstatus: start\r\n\r\nERROR deadline on worker 4\rfinished\0ok';
   const receipt = engine.index(text, 'test.log', 'suite');
   assert.deepEqual(engine.index(text, 'test.log', 'suite'), receipt);
   const reopened = new SqliteArchive(path);
-  t.after(() => reopened.close());
+  connections.push(reopened);
   const other = new ContextEngine(reopened);
   assert.deepEqual(other.read(receipt.id), { text, next: null });
   const second = other.index(text, 'build.log');
@@ -86,9 +90,9 @@ test('invalid input, ranges and unsupported stores fail clearly', t => {
 });
 
 test('failed index transaction leaves neither partial lines nor searchable terms', t => {
-  const { path, engine } = fixture(t);
+  const { path, engine, connections } = fixture(t);
   const db = new DatabaseSync(path);
-  t.after(() => db.close());
+  connections.push(db);
   db.exec("CREATE TRIGGER fail BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT,'simulated interruption'); END");
   assert.throws(() => engine.index('rare sentinel\n'), /simulated interruption/);
   assert.equal(db.prepare('SELECT count(*) AS n FROM documents').get().n, 0);
